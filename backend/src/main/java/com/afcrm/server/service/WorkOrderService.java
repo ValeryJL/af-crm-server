@@ -72,10 +72,9 @@ public class WorkOrderService {
             otNumber = "OT-" + System.currentTimeMillis() % 1000000;
         }
 
-        WorkOrderStatus estadoInicial = dto.getEstado();
-        if (estadoInicial == null) {
-            estadoInicial = (dto.getFechaProgramada() != null) ? WorkOrderStatus.ASIGNADA : WorkOrderStatus.PENDIENTE;
-        }
+        WorkOrderStatus estadoInicial = (dto.getFechaProgramada() != null && tecnico != null)
+                ? WorkOrderStatus.ASIGNADA
+                : WorkOrderStatus.PENDIENTE;
 
         WorkOrder wo = WorkOrder.builder()
                 .numeroOt(otNumber)
@@ -95,16 +94,50 @@ public class WorkOrderService {
     @Transactional
     public WorkOrderDto updateWorkOrder(Long id, WorkOrderDto dto) {
         WorkOrder wo = workOrderRepository.findById(id)
-                .orElseThrow(() -> new RuntimeException("Work Order no encontrada con ID: " + id));
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Work Order no encontrada con ID: " + id));
+
+        if (wo.getEstado() == WorkOrderStatus.COMPLETADA) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "No se puede modificar una Orden de Trabajo completada.");
+        }
+
+        if (dto.getServiceId() != null && (wo.getService() == null || !dto.getServiceId().equals(wo.getService().getId()))) {
+            Service service = serviceRepository.findById(dto.getServiceId())
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Servicio no encontrado con ID: " + dto.getServiceId()));
+            wo.setService(service);
+        }
 
         if (dto.getTipo() != null) wo.setTipo(dto.getTipo());
-        if (dto.getEstado() != null) wo.setEstado(dto.getEstado());
-        wo.setFechaProgramada(dto.getFechaProgramada());
         if (dto.getDescripcion() != null) wo.setDescripcion(dto.getDescripcion());
+
+        LocalDateTime nextFecha = dto.getFechaProgramada();
+        User nextTecnico = null;
         if (dto.getTecnicoId() != null) {
-            User tecnico = userRepository.findById(dto.getTecnicoId()).orElse(null);
-            wo.setTecnicoAsignado(tecnico);
+            nextTecnico = userRepository.findById(dto.getTecnicoId())
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Técnico no encontrado con ID: " + dto.getTecnicoId()));
         }
+
+        WorkOrderStatus targetEstado = dto.getEstado() != null ? dto.getEstado() : wo.getEstado();
+        if (targetEstado == WorkOrderStatus.COMPLETADA) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Para completar una OT debe cerrar el Reporte de Campo.");
+        }
+
+        if (targetEstado == WorkOrderStatus.EN_CURSO) {
+            if (nextFecha == null || nextTecnico == null) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Una OT en curso debe tener fecha programada y técnico asignado.");
+            }
+            if (wo.getFechaInicioReal() == null) {
+                wo.setFechaInicioReal(LocalDateTime.now());
+            }
+        } else if (targetEstado != WorkOrderStatus.CANCELADA) {
+            targetEstado = (nextFecha != null && nextTecnico != null)
+                    ? WorkOrderStatus.ASIGNADA
+                    : WorkOrderStatus.PENDIENTE;
+        }
+
+        wo.setFechaProgramada(nextFecha);
+        wo.setTecnicoAsignado(nextTecnico);
+        wo.setEstado(targetEstado);
+
         if (dto.getFormDataReporte() != null) wo.setFormDataReporte(new HashMap<>(dto.getFormDataReporte()));
         if (dto.getPartesReemplazadas() != null) wo.setPartesReemplazadas(new HashMap<>(dto.getPartesReemplazadas()));
 
@@ -112,19 +145,47 @@ public class WorkOrderService {
     }
 
     @Transactional
-    public WorkOrderDto updateSchedule(Long id, LocalDateTime fechaProgramada, Long tecnicoId) {
+    public WorkOrderDto updateSchedule(Long id, LocalDateTime fechaProgramada, Long tecnicoId, boolean clearDate, boolean clearTecnico) {
         WorkOrder wo = workOrderRepository.findById(id)
-                .orElseThrow(() -> new RuntimeException("Work Order no encontrada con ID: " + id));
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Work Order no encontrada con ID: " + id));
 
-        wo.setFechaProgramada(fechaProgramada);
-        if (tecnicoId != null) {
-            User tecnico = userRepository.findById(tecnicoId).orElse(null);
+        if (wo.getEstado() == WorkOrderStatus.COMPLETADA || wo.getEstado() == WorkOrderStatus.CANCELADA) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "No se puede reprogramar ni reasignar una OT en estado " + wo.getEstado() + ".");
+        }
+
+        if (wo.getEstado() == WorkOrderStatus.EN_CURSO) {
+            if (clearDate || (fechaProgramada != null && !fechaProgramada.equals(wo.getFechaProgramada()))) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "No se puede cambiar ni quitar la fecha de una OT que ya está EN_CURSO.");
+            }
+            if (clearTecnico) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Una OT EN_CURSO no puede quedar sin técnico asignado.");
+            }
+            if (tecnicoId != null) {
+                User tecnico = userRepository.findById(tecnicoId)
+                        .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Técnico no encontrado con ID: " + tecnicoId));
+                wo.setTecnicoAsignado(tecnico);
+            }
+            return toDto(workOrderRepository.save(wo), false);
+        }
+
+        if (clearDate) {
+            wo.setFechaProgramada(null);
+        } else if (fechaProgramada != null) {
+            wo.setFechaProgramada(fechaProgramada);
+        }
+
+        if (clearTecnico) {
+            wo.setTecnicoAsignado(null);
+        } else if (tecnicoId != null) {
+            User tecnico = userRepository.findById(tecnicoId)
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Técnico no encontrado con ID: " + tecnicoId));
             wo.setTecnicoAsignado(tecnico);
         }
 
-        if (fechaProgramada != null && wo.getEstado() == WorkOrderStatus.PENDIENTE) {
+        // Sincronizar estado: solo pasa a ASIGNADA cuando tiene fecha programada Y técnico asignado
+        if (wo.getFechaProgramada() != null && wo.getTecnicoAsignado() != null) {
             wo.setEstado(WorkOrderStatus.ASIGNADA);
-        } else if (fechaProgramada == null && wo.getEstado() == WorkOrderStatus.ASIGNADA) {
+        } else {
             wo.setEstado(WorkOrderStatus.PENDIENTE);
         }
 
@@ -134,7 +195,7 @@ public class WorkOrderService {
     @Transactional
     public void deleteWorkOrder(Long id) {
         if (!workOrderRepository.existsById(id)) {
-            throw new RuntimeException("Work Order no encontrada con ID: " + id);
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Work Order no encontrada con ID: " + id);
         }
         workOrderRepository.deleteById(id);
     }
@@ -142,12 +203,41 @@ public class WorkOrderService {
     @Transactional
     public WorkOrderDto updateStatus(Long id, WorkOrderStatus nuevoEstado, User currentUser) {
         WorkOrder wo = workOrderRepository.findById(id)
-                .orElseThrow(() -> new RuntimeException("Work Order no encontrada con ID: " + id));
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Work Order no encontrada con ID: " + id));
         validateTechAccess(wo, currentUser);
 
-        wo.setEstado(nuevoEstado);
-        if (nuevoEstado == WorkOrderStatus.EN_CURSO && wo.getFechaInicioReal() == null) {
-            wo.setFechaInicioReal(LocalDateTime.now());
+        if (wo.getEstado() == WorkOrderStatus.COMPLETADA) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "No se puede cambiar el estado de una OT completada.");
+        }
+        if (nuevoEstado == WorkOrderStatus.COMPLETADA) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Para completar la OT debe cerrarla desde el Reporte de Campo.");
+        }
+
+        if (nuevoEstado == WorkOrderStatus.EN_CURSO) {
+            if (wo.getEstado() == WorkOrderStatus.CANCELADA) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "No se puede iniciar una OT cancelada.");
+            }
+            if (wo.getFechaProgramada() == null) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "No se puede iniciar una OT sin fecha programada.");
+            }
+            if (wo.getTecnicoAsignado() == null) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "No se puede iniciar una OT sin un técnico asignado.");
+            }
+            if (wo.getFechaInicioReal() == null) {
+                wo.setFechaInicioReal(LocalDateTime.now());
+            }
+            wo.setEstado(WorkOrderStatus.EN_CURSO);
+        } else if (nuevoEstado == WorkOrderStatus.ASIGNADA) {
+            if (wo.getFechaProgramada() == null || wo.getTecnicoAsignado() == null) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Para pasar a ASIGNADA la OT debe tener fecha programada y técnico asignado.");
+            }
+            wo.setEstado(WorkOrderStatus.ASIGNADA);
+        } else if (nuevoEstado == WorkOrderStatus.PENDIENTE) {
+            // Volver a pendiente implica desasignar fecha para mantener consistencia operativa
+            wo.setFechaProgramada(null);
+            wo.setEstado(WorkOrderStatus.PENDIENTE);
+        } else if (nuevoEstado == WorkOrderStatus.CANCELADA) {
+            wo.setEstado(WorkOrderStatus.CANCELADA);
         }
 
         return toDto(workOrderRepository.save(wo), false);
@@ -156,8 +246,18 @@ public class WorkOrderService {
     @Transactional
     public WorkOrderDto completeWorkOrder(Long id, WorkOrderDto closeData, User currentUser) {
         WorkOrder wo = workOrderRepository.findById(id)
-                .orElseThrow(() -> new RuntimeException("Work Order no encontrada con ID: " + id));
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Work Order no encontrada con ID: " + id));
         validateTechAccess(wo, currentUser);
+
+        if (wo.getEstado() == WorkOrderStatus.COMPLETADA) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Esta Orden de Trabajo ya está completada.");
+        }
+        if (wo.getEstado() != WorkOrderStatus.EN_CURSO) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Solo se puede cerrar una OT que esté EN_CURSO.");
+        }
+        if (wo.getFechaProgramada() == null || wo.getTecnicoAsignado() == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "La OT debe tener fecha programada y técnico asignado para completarse.");
+        }
 
         wo.setEstado(WorkOrderStatus.COMPLETADA);
         wo.setFechaFinalizacion(LocalDateTime.now());

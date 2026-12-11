@@ -53,8 +53,10 @@ public class WorkOrderController {
     public ResponseEntity<WorkOrderDto> updateSchedule(
             @PathVariable Long id,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) LocalDateTime fechaProgramada,
-            @RequestParam(required = false) Long tecnicoId) {
-        return ResponseEntity.ok(workOrderService.updateSchedule(id, fechaProgramada, tecnicoId));
+            @RequestParam(required = false) Long tecnicoId,
+            @RequestParam(defaultValue = "false") boolean clearDate,
+            @RequestParam(defaultValue = "false") boolean clearTecnico) {
+        return ResponseEntity.ok(workOrderService.updateSchedule(id, fechaProgramada, tecnicoId, clearDate, clearTecnico));
     }
 
     @DeleteMapping("/{id}")
