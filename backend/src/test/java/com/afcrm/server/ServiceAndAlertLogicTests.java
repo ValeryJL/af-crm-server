@@ -5,6 +5,7 @@ import com.afcrm.server.model.Equipment;
 import com.afcrm.server.model.EquipmentPart;
 import com.afcrm.server.model.ServiceFrequency;
 import com.afcrm.server.repository.EquipmentPartRepository;
+import com.afcrm.server.repository.EquipmentRepository;
 import com.afcrm.server.repository.ServiceRepository;
 import com.afcrm.server.service.ServiceEntityService;
 import com.afcrm.server.service.SlaAlertService;
@@ -67,7 +68,7 @@ class ServiceAndAlertLogicTests {
 
         when(partRepo.findAllWithLifespan()).thenReturn(List.of(p84, p92, p40));
 
-        SlaAlertService alertService = new SlaAlertService(serviceRepo, partRepo, serviceEntityService);
+        SlaAlertService alertService = new SlaAlertService(serviceRepo, mock(EquipmentRepository.class), partRepo, serviceEntityService);
         List<SlaAlertDto> alerts = alertService.calculateAlerts();
 
         assertEquals(2, alerts.size());

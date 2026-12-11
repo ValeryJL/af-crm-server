@@ -21,6 +21,7 @@ public class ClientService {
     @Transactional(readOnly = true)
     public List<ClientDto> getAllClients() {
         return clientRepository.findByActivoTrueOrderByRazonSocialAsc().stream()
+                .filter(Client::isActivo)
                 .map(this::toDto)
                 .collect(Collectors.toList());
     }
