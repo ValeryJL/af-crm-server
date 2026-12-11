@@ -5,6 +5,7 @@ import com.afcrm.server.model.WorkOrderType;
 import lombok.*;
 
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Map;
 
 @Getter
@@ -32,5 +33,5 @@ public class WorkOrderDto {
     private String firmaClienteNombre;
     private String firmaClienteDni;
     private String observacionesCierre;
+    private List<EquipmentDto> equipments;
 }
-

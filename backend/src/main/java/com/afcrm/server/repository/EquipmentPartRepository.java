@@ -11,6 +11,6 @@ import java.util.List;
 public interface EquipmentPartRepository extends JpaRepository<EquipmentPart, Long> {
     List<EquipmentPart> findByEquipmentId(Long equipmentId);
 
-    @Query("SELECT p FROM EquipmentPart p WHERE p.fechaUltimoCambio IS NOT NULL AND p.vidaUtilMeses IS NOT NULL")
+    @Query("SELECT p FROM EquipmentPart p WHERE (p.fechaUltimoCambio IS NOT NULL AND p.vidaUtilMeses IS NOT NULL) OR (p.vidaUtilHoras IS NOT NULL AND p.vidaUtilHoras > 0)")
     List<EquipmentPart> findAllWithLifespan();
 }

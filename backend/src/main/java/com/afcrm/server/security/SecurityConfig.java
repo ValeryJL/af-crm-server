@@ -43,7 +43,24 @@ public class SecurityConfig {
                     "/swagger-resources/**",
                     "/webjars/**"
                 ).permitAll()
+                .requestMatchers("/api/users/me/config").authenticated()
                 .requestMatchers(HttpMethod.POST, "/api/users/**").hasAnyRole("ADMIN", "SUPER_ADMIN")
+                .requestMatchers(
+                    "/api/clients/**",
+                    "/api/contacts/**",
+                    "/api/services/**",
+                    "/api/equipments/**",
+                    "/api/equipment-profiles/**",
+                    "/api/alerts/**",
+                    "/api/stats/**"
+                ).hasAnyRole("ADMIN", "SUPER_ADMIN")
+                // Work Orders: admin endpoints restricted; GET / status / complete open for TECH (scoped to assigned OTs in controller/service)
+                .requestMatchers(HttpMethod.POST, "/api/work-orders").hasAnyRole("ADMIN", "SUPER_ADMIN")
+                .requestMatchers(HttpMethod.PUT, "/api/work-orders/**").hasAnyRole("ADMIN", "SUPER_ADMIN")
+                .requestMatchers(HttpMethod.DELETE, "/api/work-orders/**").hasAnyRole("ADMIN", "SUPER_ADMIN")
+                .requestMatchers(HttpMethod.PATCH, "/api/work-orders/*/schedule").hasAnyRole("ADMIN", "SUPER_ADMIN")
+                .requestMatchers(HttpMethod.GET, "/api/work-orders/service/**").hasAnyRole("ADMIN", "SUPER_ADMIN")
+                .requestMatchers("/api/work-orders/**").hasAnyRole("ADMIN", "SUPER_ADMIN", "TECH")
                 .anyRequest().authenticated()
             )
             .sessionManagement(sess -> sess.sessionCreationPolicy(SessionCreationPolicy.STATELESS))

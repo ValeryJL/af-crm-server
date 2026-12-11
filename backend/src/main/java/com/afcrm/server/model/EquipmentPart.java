@@ -28,6 +28,9 @@ public class EquipmentPart extends AuditableEntity {
     @Column(name = "fecha_ultimo_cambio")
     private LocalDate fechaUltimoCambio;
 
+    @Column(name = "horometro_ultimo_cambio")
+    private Double horometroUltimoCambio;
+
     @Column(name = "vida_util_meses")
     private Integer vidaUtilMeses;
 
@@ -46,4 +49,3 @@ public class EquipmentPart extends AuditableEntity {
     @JsonIgnore
     private Equipment equipment;
 }
-

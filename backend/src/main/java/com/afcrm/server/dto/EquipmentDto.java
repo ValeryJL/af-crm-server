@@ -19,19 +19,24 @@ public class EquipmentDto {
     private String numeroSerie;
     private String ubicacion;
     private Double horometroActual;
-    
-    // Periodicidades en equipos
-    private String periodicidadRegular; // e.g. "MENSUAL", "BIMESTRAL", "QUINCENAL", "TRIMESTRAL", "SEMANAL"
-    private Integer intervaloHorasRegular; // e.g. 250 hs
+
+    // Periodicidades en equipos (visitas obligatorias por calendario)
+    private String periodicidadRegular;
+    private Integer intervaloHorasRegular;
     private LocalDate fechaUltimaVisitaRegular;
     private LocalDate fechaProximaVisitaRegular;
-    
-    private String periodicidadServiceMayor; // e.g. "ANUAL", "SEMESTRAL"
+
+    private String periodicidadServiceMayor;
     private LocalDate fechaUltimoServiceMayor;
     private LocalDate fechaProximoServiceMayor;
-    private Integer intervaloHorasService; // e.g. 1000 hs
-    
+    private Integer intervaloHorasService;
+
     private Map<String, Object> specs;
+    private Long profileId;
+    private String profileNombre;
+    private Boolean hasHorometro;
+    private List<Map<String, Object>> visitFieldsOverride;
+    private List<Map<String, Object>> effectiveVisitFields;
     private String notas;
     private Boolean activo;
     private Long serviceId;

@@ -3,6 +3,7 @@ package com.afcrm.server.service;
 import com.afcrm.server.dto.ClientDto;
 import com.afcrm.server.dto.ContactDto;
 import com.afcrm.server.model.Client;
+import com.afcrm.server.model.Equipment;
 import com.afcrm.server.repository.ClientRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -19,7 +20,7 @@ public class ClientService {
 
     @Transactional(readOnly = true)
     public List<ClientDto> getAllClients() {
-        return clientRepository.findAll().stream()
+        return clientRepository.findByActivoTrueOrderByRazonSocialAsc().stream()
                 .map(this::toDto)
                 .collect(Collectors.toList());
     }
@@ -74,9 +75,14 @@ public class ClientService {
     }
 
     public ClientDto toDto(Client client) {
-        int totalServicios = client.getServices() != null ? client.getServices().size() : 0;
-        int totalEquipos = client.getServices() != null ?
-                client.getServices().stream().mapToInt(s -> s.getEquipments() != null ? s.getEquipments().size() : 0).sum() : 0;
+        List<com.afcrm.server.model.Service> activeServices = client.getServices() != null ?
+                client.getServices().stream().filter(com.afcrm.server.model.Service::isActivo).collect(Collectors.toList()) : List.of();
+        int totalServicios = activeServices.size();
+        int totalEquipos = activeServices.stream()
+                .mapToInt(s -> s.getEquipments() != null
+                        ? (int) s.getEquipments().stream().filter(Equipment::isActivo).count()
+                        : 0)
+                .sum();
 
         List<ContactDto> contacts = client.getContacts() != null ?
                 client.getContacts().stream().map(c -> ContactDto.builder()
@@ -107,4 +113,3 @@ public class ClientService {
                 .build();
     }
 }
-

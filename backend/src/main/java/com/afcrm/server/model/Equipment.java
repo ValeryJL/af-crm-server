@@ -69,6 +69,16 @@ public class Equipment extends AuditableEntity {
     @Builder.Default
     private Map<String, Object> specs = new HashMap<>();
 
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "profile_id")
+    @JsonIgnore
+    private EquipmentProfile profile;
+
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "visit_fields_override", columnDefinition = "jsonb")
+    @Builder.Default
+    private List<Map<String, Object>> visitFieldsOverride = new ArrayList<>();
+
     @Column(columnDefinition = "text")
     private String notas;
 

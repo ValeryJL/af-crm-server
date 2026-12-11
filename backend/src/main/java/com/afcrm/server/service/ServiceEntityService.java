@@ -1,7 +1,7 @@
 package com.afcrm.server.service;
 
+import com.afcrm.server.dto.ContactDto;
 import com.afcrm.server.dto.EquipmentDto;
-import com.afcrm.server.dto.EquipmentPartDto;
 import com.afcrm.server.dto.ServiceDto;
 import com.afcrm.server.model.Client;
 import com.afcrm.server.model.Equipment;
@@ -12,6 +12,7 @@ import com.afcrm.server.repository.ServiceRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.time.temporal.TemporalAdjusters;
@@ -24,10 +25,11 @@ public class ServiceEntityService {
 
     private final ServiceRepository serviceRepository;
     private final ClientRepository clientRepository;
+    private final EquipmentService equipmentService;
 
     @Transactional(readOnly = true)
     public List<ServiceDto> getAllServices() {
-        return serviceRepository.findAll().stream()
+        return serviceRepository.findByActivoTrue().stream()
                 .map(this::toDto)
                 .collect(Collectors.toList());
     }
@@ -35,6 +37,7 @@ public class ServiceEntityService {
     @Transactional(readOnly = true)
     public List<ServiceDto> getServicesByClient(Long clientId) {
         return serviceRepository.findByClientId(clientId).stream()
+                .filter(Service::isActivo)
                 .map(this::toDto)
                 .collect(Collectors.toList());
     }
@@ -51,15 +54,19 @@ public class ServiceEntityService {
         Client client = clientRepository.findById(dto.getClientId())
                 .orElseThrow(() -> new RuntimeException("Cliente no encontrado con ID: " + dto.getClientId()));
 
+        ServiceFrequency freq = dto.getFrecuenciaVisita() != null ? dto.getFrecuenciaVisita() : ServiceFrequency.MENSUAL;
+
         Service service = Service.builder()
                 .nombre(dto.getNombre())
                 .direccionFisica(dto.getDireccionFisica())
                 .localidad(dto.getLocalidad())
                 .provincia(dto.getProvincia())
-                .frecuenciaVisita(dto.getFrecuenciaVisita() != null ? dto.getFrecuenciaVisita() : ServiceFrequency.MENSUAL)
+                .frecuenciaVisita(freq)
                 .diasAvisoAlerta(dto.getDiasAvisoAlerta() != null ? dto.getDiasAvisoAlerta() : 7)
                 .fechaUltimaVisita(dto.getFechaUltimaVisita())
-                .fechaProximaVisitaLimite(calculateNextVisit(dto.getFechaUltimaVisita(), dto.getFrecuenciaVisita()))
+                .fechaProximaVisitaLimite(dto.getFechaProximaVisitaLimite() != null
+                        ? adjustToPreviousBusinessDay(dto.getFechaProximaVisitaLimite())
+                        : calculateNextVisit(dto.getFechaUltimaVisita(), freq))
                 .notas(dto.getNotas())
                 .activo(true)
                 .client(client)
@@ -73,6 +80,9 @@ public class ServiceEntityService {
         Service service = serviceRepository.findById(id)
                 .orElseThrow(() -> new RuntimeException("Servicio no encontrado con ID: " + id));
 
+        ServiceFrequency previousFreq = service.getFrecuenciaVisita();
+        LocalDate previousLastVisit = service.getFechaUltimaVisita();
+
         service.setNombre(dto.getNombre());
         service.setDireccionFisica(dto.getDireccionFisica());
         service.setLocalidad(dto.getLocalidad());
@@ -84,11 +94,16 @@ public class ServiceEntityService {
             service.setActivo(dto.getActivo());
         }
 
-        if (dto.getFechaUltimaVisita() != null && !dto.getFechaUltimaVisita().equals(service.getFechaUltimaVisita())) {
+        boolean lastVisitChanged = dto.getFechaUltimaVisita() != null && !dto.getFechaUltimaVisita().equals(previousLastVisit);
+        boolean freqChanged = dto.getFrecuenciaVisita() != null && dto.getFrecuenciaVisita() != previousFreq;
+
+        if (lastVisitChanged) {
             service.setFechaUltimaVisita(dto.getFechaUltimaVisita());
             service.setFechaProximaVisitaLimite(calculateNextVisit(dto.getFechaUltimaVisita(), dto.getFrecuenciaVisita()));
+        } else if (freqChanged) {
+            service.setFechaProximaVisitaLimite(calculateNextVisit(service.getFechaUltimaVisita(), dto.getFrecuenciaVisita()));
         } else if (dto.getFechaProximaVisitaLimite() != null) {
-            service.setFechaProximaVisitaLimite(dto.getFechaProximaVisitaLimite());
+            service.setFechaProximaVisitaLimite(adjustToPreviousBusinessDay(dto.getFechaProximaVisitaLimite()));
         }
 
         return toDto(serviceRepository.save(service));
@@ -102,77 +117,76 @@ public class ServiceEntityService {
         serviceRepository.save(service);
     }
 
+    /**
+     * Ajusta cualquier fecha que caiga sábado o domingo al viernes hábil anterior.
+     */
+    public LocalDate adjustToPreviousBusinessDay(LocalDate date) {
+        if (date == null) {
+            return null;
+        }
+        DayOfWeek dow = date.getDayOfWeek();
+        if (dow == DayOfWeek.SATURDAY) {
+            return date.minusDays(1);
+        }
+        if (dow == DayOfWeek.SUNDAY) {
+            return date.minusDays(2);
+        }
+        return date;
+    }
+
+    /**
+     * Calcula la próxima fecha límite de visita según frecuencia contractual,
+     * garantizando siempre que el vencimiento caiga en un día laboral (Lunes a Viernes).
+     */
     public LocalDate calculateNextVisit(LocalDate lastVisit, ServiceFrequency frequency) {
+        return calculateNextVisit(lastVisit, frequency, LocalDate.now());
+    }
+
+    public LocalDate calculateNextVisit(LocalDate lastVisit, ServiceFrequency frequency, LocalDate referenceToday) {
         if (frequency == null || frequency == ServiceFrequency.A_DEMANDA) {
             return null;
         }
-        LocalDate today = LocalDate.now();
+
+        LocalDate today = referenceToday != null ? referenceToday : LocalDate.now();
+        LocalDate rawDate;
+
         if (lastVisit == null) {
-            return switch (frequency) {
-                case SEMANAL -> today.plusDays(3);
-                case QUINCENAL -> today.plusDays(7);
-                case MENSUAL -> today.withDayOfMonth(Math.min(28, today.lengthOfMonth()));
-                case BIMESTRAL -> today.plusMonths(1);
-                case TRIMESTRAL -> today.plusMonths(1);
-                case SEMESTRAL -> today.plusMonths(2);
-                case ANUAL -> today.plusMonths(3);
-                default -> today.plusDays(7);
+            rawDate = switch (frequency) {
+                case SEMANAL -> today.with(TemporalAdjusters.nextOrSame(DayOfWeek.FRIDAY));
+                case QUINCENAL -> today.getDayOfMonth() <= 15
+                        ? today.withDayOfMonth(15)
+                        : today.with(TemporalAdjusters.lastDayOfMonth());
+                case MENSUAL -> today.with(TemporalAdjusters.lastDayOfMonth());
+                case BIMESTRAL -> today.plusMonths(1).with(TemporalAdjusters.lastDayOfMonth());
+                case TRIMESTRAL -> today.plusMonths(2).with(TemporalAdjusters.lastDayOfMonth());
+                case SEMESTRAL -> today.plusMonths(5).with(TemporalAdjusters.lastDayOfMonth());
+                case ANUAL -> today.plusMonths(11).with(TemporalAdjusters.lastDayOfMonth());
+                default -> today.with(TemporalAdjusters.lastDayOfMonth());
             };
+            return adjustToPreviousBusinessDay(rawDate);
         }
 
-        switch (frequency) {
-            case MENSUAL -> {
-                int targetDay = Math.min(lastVisit.getDayOfMonth(), today.lengthOfMonth());
-                LocalDate targetThisMonth = today.withDayOfMonth(targetDay);
-                // Si ya fue visitado en este mes calendario (en o después del día objetivo), programar para el mes siguiente
-                if (lastVisit.getYear() == today.getYear() && lastVisit.getMonth() == today.getMonth() && !lastVisit.isBefore(targetThisMonth)) {
-                    LocalDate nextMonth = today.plusMonths(1);
-                    return nextMonth.withDayOfMonth(Math.min(targetDay, nextMonth.lengthOfMonth()));
-                }
-                return targetThisMonth;
-            }
+        rawDate = switch (frequency) {
+            // Viernes de la semana siguiente a la última visita
             case SEMANAL -> {
-                if (lastVisit.isAfter(today.minusDays(6))) {
-                    return lastVisit.plusWeeks(1);
-                }
-                LocalDate targetThisWeek = today.with(TemporalAdjusters.previousOrSame(lastVisit.getDayOfWeek()));
-                if (targetThisWeek.isBefore(today.minusDays(3))) {
-                    targetThisWeek = today.with(TemporalAdjusters.nextOrSame(lastVisit.getDayOfWeek()));
-                }
-                return targetThisWeek;
+                LocalDate mondayOfVisitWeek = lastVisit.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
+                yield mondayOfVisitWeek.plusWeeks(1).with(DayOfWeek.FRIDAY);
             }
-            case QUINCENAL -> {
-                if (lastVisit.isAfter(today.minusDays(13))) {
-                    return lastVisit.plusWeeks(2);
-                }
-                int dayOfMonth = today.getDayOfMonth();
-                int day1 = Math.min(Math.min(lastVisit.getDayOfMonth(), 15), today.lengthOfMonth());
-                int day2 = Math.min(day1 + 14, today.lengthOfMonth());
-                if (dayOfMonth <= day1) {
-                    return today.withDayOfMonth(day1);
-                } else if (dayOfMonth <= day2) {
-                    return today.withDayOfMonth(day2);
-                } else {
-                    LocalDate nextMonth = today.plusMonths(1);
-                    return nextMonth.withDayOfMonth(Math.min(day1, nextMonth.lengthOfMonth()));
-                }
-            }
-            case BIMESTRAL -> {
-                return lastVisit.plusMonths(2);
-            }
-            case TRIMESTRAL -> {
-                return lastVisit.plusMonths(3);
-            }
-            case SEMESTRAL -> {
-                return lastVisit.plusMonths(6);
-            }
-            case ANUAL -> {
-                return lastVisit.plusYears(1);
-            }
-            default -> {
-                return lastVisit.plusMonths(1);
-            }
-        }
+            // Quincena siguiente: si fue en días 1-15 -> fin de mes; si fue 16-31 -> día 15 del mes siguiente
+            case QUINCENAL -> lastVisit.getDayOfMonth() <= 15
+                    ? lastVisit.with(TemporalAdjusters.lastDayOfMonth())
+                    : lastVisit.plusMonths(1).withDayOfMonth(15);
+            // Último día del mes siguiente
+            case MENSUAL -> lastVisit.plusMonths(1).with(TemporalAdjusters.lastDayOfMonth());
+            // Períodos multi-mes: fin del mes objetivo
+            case BIMESTRAL -> lastVisit.plusMonths(2).with(TemporalAdjusters.lastDayOfMonth());
+            case TRIMESTRAL -> lastVisit.plusMonths(3).with(TemporalAdjusters.lastDayOfMonth());
+            case SEMESTRAL -> lastVisit.plusMonths(6).with(TemporalAdjusters.lastDayOfMonth());
+            case ANUAL -> lastVisit.plusYears(1).with(TemporalAdjusters.lastDayOfMonth());
+            default -> lastVisit.plusMonths(1).with(TemporalAdjusters.lastDayOfMonth());
+        };
+
+        return adjustToPreviousBusinessDay(rawDate);
     }
 
     public ServiceDto toDto(Service s) {
@@ -183,6 +197,8 @@ public class ServiceEntityService {
         LocalDate nextVisit = s.getFechaProximaVisitaLimite();
         if (nextVisit == null && s.getFrecuenciaVisita() != null && s.getFrecuenciaVisita() != ServiceFrequency.A_DEMANDA) {
             nextVisit = calculateNextVisit(s.getFechaUltimaVisita(), s.getFrecuenciaVisita());
+        } else if (nextVisit != null) {
+            nextVisit = adjustToPreviousBusinessDay(nextVisit);
         }
 
         if (s.getFrecuenciaVisita() == ServiceFrequency.A_DEMANDA) {
@@ -199,17 +215,20 @@ public class ServiceEntityService {
         }
 
         List<EquipmentDto> equipments = s.getEquipments() != null ?
-                s.getEquipments().stream().map(e -> EquipmentDto.builder()
-                        .id(e.getId())
-                        .nombre(e.getNombre())
-                        .marca(e.getMarca())
-                        .modelo(e.getModelo())
-                        .numeroSerie(e.getNumeroSerie())
-                        .ubicacion(e.getUbicacion())
-                        .horometroActual(e.getHorometroActual())
-                        .fechaProximoServiceMayor(e.getFechaProximoServiceMayor())
-                        .specs(e.getSpecs())
-                        .activo(e.isActivo())
+                s.getEquipments().stream()
+                        .filter(Equipment::isActivo)
+                        .map(equipmentService::toDto)
+                        .collect(Collectors.toList()) : List.of();
+
+        List<ContactDto> contacts = s.getContacts() != null ?
+                s.getContacts().stream().map(c -> ContactDto.builder()
+                        .id(c.getId())
+                        .nombre(c.getNombre())
+                        .cargo(c.getCargo())
+                        .telefono(c.getTelefono())
+                        .email(c.getEmail())
+                        .notas(c.getNotas())
+                        .clientId(s.getClient() != null ? s.getClient().getId() : null)
                         .serviceId(s.getId())
                         .build()
                 ).collect(Collectors.toList()) : List.of();
@@ -228,11 +247,11 @@ public class ServiceEntityService {
                 .activo(s.isActivo())
                 .clientId(s.getClient() != null ? s.getClient().getId() : null)
                 .clientRazonSocial(s.getClient() != null ? s.getClient().getRazonSocial() : null)
-                .totalEquipos(s.getEquipments() != null ? s.getEquipments().size() : 0)
+                .totalEquipos(equipments.size())
                 .slaStatus(slaStatus)
                 .diasParaVisita(diasParaVisita)
                 .equipments(equipments)
+                .contacts(contacts)
                 .build();
     }
 }
-

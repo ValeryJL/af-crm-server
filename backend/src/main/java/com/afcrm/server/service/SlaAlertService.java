@@ -33,9 +33,14 @@ public class SlaAlertService {
         // 1. Service Visit SLAs
         List<Service> services = serviceRepository.findByActivoTrue();
         for (Service s : services) {
+            if (s.getClient() != null && !s.getClient().isActivo()) {
+                continue;
+            }
             LocalDate nextVisit = s.getFechaProximaVisitaLimite();
             if (nextVisit == null && s.getFrecuenciaVisita() != null && s.getFrecuenciaVisita() != ServiceFrequency.A_DEMANDA) {
                 nextVisit = serviceEntityService.calculateNextVisit(s.getFechaUltimaVisita(), s.getFrecuenciaVisita());
+            } else if (nextVisit != null) {
+                nextVisit = serviceEntityService.adjustToPreviousBusinessDay(nextVisit);
             }
 
             if (nextVisit != null) {
@@ -43,7 +48,6 @@ public class SlaAlertService {
                 int avisoDias = s.getDiasAvisoAlerta() != null ? s.getDiasAvisoAlerta() : 7;
 
                 if (diff < 0) {
-                    // Critical Overdue
                     alerts.add(SlaAlertDto.builder()
                             .tipo("CRITICAL_OVERDUE")
                             .severidad("RED")
@@ -58,7 +62,6 @@ public class SlaAlertService {
                             .accionSugerida("Agendar Visita Urgente")
                             .build());
                 } else if (diff <= avisoDias) {
-                    // Upcoming Due
                     alerts.add(SlaAlertDto.builder()
                             .tipo("UPCOMING_SLA")
                             .severidad("YELLOW")
@@ -76,40 +79,82 @@ public class SlaAlertService {
             }
         }
 
-        // 2. Equipment Parts / Consumable Lifespan
+        // 2. Equipment Parts / Consumable Lifespan (Months AND Hours >= 80% / >= 90%)
         List<EquipmentPart> parts = partRepository.findAllWithLifespan();
         for (EquipmentPart part : parts) {
-            LocalDate expDate = part.getFechaUltimoCambio().plusMonths(part.getVidaUtilMeses());
-            long diff = ChronoUnit.DAYS.between(today, expDate);
-            int aviso = part.getAlertaTempranaDias() != null ? part.getAlertaTempranaDias() : 15;
+            Equipment eq = part.getEquipment();
+            if (eq == null || !eq.isActivo()) {
+                continue;
+            }
+            Service s = eq.getService();
+            if (s != null && !s.isActivo()) {
+                continue;
+            }
 
-            if (diff <= aviso) {
-                String desc = diff < 0 ?
-                        "Parte vencida hace " + Math.abs(diff) + " días." :
-                        "Consumible por vencer en " + diff + " días.";
+            // 2a. Lifespan by calendar months
+            if (part.getFechaUltimoCambio() != null && part.getVidaUtilMeses() != null && part.getVidaUtilMeses() > 0) {
+                LocalDate expDate = part.getFechaUltimoCambio().plusMonths(part.getVidaUtilMeses());
+                long diff = ChronoUnit.DAYS.between(today, expDate);
+                int aviso = part.getAlertaTempranaDias() != null ? part.getAlertaTempranaDias() : 15;
 
-                Equipment eq = part.getEquipment();
-                Service s = eq != null ? eq.getService() : null;
+                if (diff <= aviso) {
+                    String desc = diff < 0 ?
+                            "Parte vencida hace " + Math.abs(diff) + " días." :
+                            "Consumible por vencer en " + diff + " días.";
 
-                alerts.add(SlaAlertDto.builder()
-                        .tipo("CONSUMABLE_EXPIRED")
-                        .severidad("ORANGE")
-                        .titulo("Consumible Crítico: " + part.getNombreParte())
-                        .descripcion(desc + " (Equipo: " + (eq != null ? eq.getNombre() : "N/A") + ")")
-                        .clientId(s != null && s.getClient() != null ? s.getClient().getId() : null)
-                        .clientRazonSocial(s != null && s.getClient() != null ? s.getClient().getRazonSocial() : null)
-                        .serviceId(s != null ? s.getId() : null)
-                        .serviceNombre(s != null ? s.getNombre() : null)
-                        .equipmentId(eq != null ? eq.getId() : null)
-                        .equipmentNombre(eq != null ? eq.getNombre() : null)
-                        .fechaLimite(expDate)
-                        .diasDiferencia(diff)
-                        .accionSugerida("Solicitar Repuesto / Reemplazo")
-                        .build());
+                    alerts.add(SlaAlertDto.builder()
+                            .tipo("CONSUMABLE_EXPIRED")
+                            .severidad(diff < 0 ? "RED" : "ORANGE")
+                            .titulo("Consumible (Calendario): " + part.getNombreParte())
+                            .descripcion(desc + " (Equipo: " + eq.getNombre() + ")")
+                            .clientId(s != null && s.getClient() != null ? s.getClient().getId() : null)
+                            .clientRazonSocial(s != null && s.getClient() != null ? s.getClient().getRazonSocial() : null)
+                            .serviceId(s != null ? s.getId() : null)
+                            .serviceNombre(s != null ? s.getNombre() : null)
+                            .equipmentId(eq.getId())
+                            .equipmentNombre(eq.getNombre())
+                            .fechaLimite(expDate)
+                            .diasDiferencia(diff)
+                            .accionSugerida("Solicitar Repuesto / Reemplazo")
+                            .build());
+                }
+            }
+
+            // 2b. Lifespan by operating hours (alert at >= 80%, critical RED at >= 90%)
+            if (part.getVidaUtilHoras() != null && part.getVidaUtilHoras() > 0 && eq.getHorometroActual() != null) {
+                double baseHoras = part.getHorometroUltimoCambio() != null ? part.getHorometroUltimoCambio() : 0.0;
+                double horasUsadas = Math.max(0.0, eq.getHorometroActual() - baseHoras);
+                double pct = (horasUsadas / part.getVidaUtilHoras()) * 100.0;
+
+                if (pct >= 80.0) {
+                    long pctRounded = Math.round(pct);
+                    String severidad = pct >= 90.0 ? "RED" : "ORANGE";
+                    String titulo = pct >= 100.0
+                            ? "Consumible Vencido por Horas (" + pctRounded + "%): " + part.getNombreParte()
+                            : "Consumible al " + pctRounded + "% de Vida Útil: " + part.getNombreParte();
+                    String desc = String.format(
+                            "Uso acumulado: %.0f / %.0f hs (%d%%). Equipo: %s.",
+                            horasUsadas, part.getVidaUtilHoras(), pctRounded, eq.getNombre()
+                    );
+
+                    alerts.add(SlaAlertDto.builder()
+                            .tipo("CONSUMABLE_EXPIRED")
+                            .severidad(severidad)
+                            .titulo(titulo)
+                            .descripcion(desc)
+                            .clientId(s != null && s.getClient() != null ? s.getClient().getId() : null)
+                            .clientRazonSocial(s != null && s.getClient() != null ? s.getClient().getRazonSocial() : null)
+                            .serviceId(s != null ? s.getId() : null)
+                            .serviceNombre(s != null ? s.getNombre() : null)
+                            .equipmentId(eq.getId())
+                            .equipmentNombre(eq.getNombre())
+                            .diasDiferencia(pct >= 100.0 ? -1L : 0L)
+                            .accionSugerida(pct >= 90.0 ? "Reemplazo Urgente en Próxima Visita" : "Preparar Repuesto para Recambio")
+                            .build());
+                }
             }
         }
 
         return alerts;
     }
 }
-

@@ -18,10 +18,12 @@ import com.google.api.client.http.javanet.NetHttpTransport;
 import com.google.api.client.json.gson.GsonFactory;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.time.LocalDateTime;
 import java.util.Collections;
@@ -69,27 +71,17 @@ public class AuthService {
                 GoogleIdToken.Payload payload = idToken.getPayload();
                 String email = payload.getEmail();
 
-                User user = userRepository.findByEmail(email).orElseGet(() -> {
-                    // Auto-register new Google user as TECH
-                    String name = (String) payload.get("name");
-                    String givenName = (String) payload.get("given_name");
-                    String familyName = (String) payload.get("family_name");
-
-                    User newUser = User.builder()
-                            .email(email)
-                            .password(passwordEncoder.encode(java.util.UUID.randomUUID().toString())) // Random password for social users
-                            .role(Role.TECH)
-                            .nombre(givenName != null ? givenName : (name != null ? name : "Google"))
-                            .apellido(familyName != null ? familyName : "User")
-                            .status("ACTIVE")
-                            .theme("light")
-                            .oauthEnabled(true) // Explicitly enable for auto-registered users
-                            .build();
-                    return userRepository.save(newUser);
-                });
+                User user = userRepository.findByEmail(email)
+                        .orElseThrow(() -> new ResponseStatusException(
+                                HttpStatus.FORBIDDEN,
+                                "Cuenta no registrada. Solo usuarios creados por un administrador o registrados mediante enlace de invitación pueden ingresar."
+                        ));
 
                 if (!user.isOauthEnabled()) {
-                    throw new RuntimeException("Google authentication is disabled for this account");
+                    throw new ResponseStatusException(
+                            HttpStatus.FORBIDDEN,
+                            "El acceso con Google está deshabilitado para esta cuenta."
+                    );
                 }
 
                 String jwtToken = jwtService.generateToken(new CustomUserDetails(user));
@@ -101,10 +93,12 @@ public class AuthService {
                         .oauthEnabled(user.isOauthEnabled())
                         .build();
             } else {
-                throw new RuntimeException("Invalid Google ID Token");
+                throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid Google ID Token");
             }
+        } catch (ResponseStatusException e) {
+            throw e;
         } catch (Exception e) {
-            throw new RuntimeException("Google Authentication Failed: " + e.getMessage());
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Google Authentication Failed: " + e.getMessage());
         }
     }
 

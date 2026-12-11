@@ -2,11 +2,13 @@ package com.afcrm.server.controller;
 
 import com.afcrm.server.dto.WorkOrderDto;
 import com.afcrm.server.model.WorkOrderStatus;
+import com.afcrm.server.security.CustomUserDetails;
 import com.afcrm.server.service.WorkOrderService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
 import java.time.LocalDateTime;
@@ -20,8 +22,9 @@ public class WorkOrderController {
     private final WorkOrderService workOrderService;
 
     @GetMapping
-    public ResponseEntity<List<WorkOrderDto>> getAllWorkOrders() {
-        return ResponseEntity.ok(workOrderService.getAllWorkOrders());
+    public ResponseEntity<List<WorkOrderDto>> getAllWorkOrders(
+            @AuthenticationPrincipal CustomUserDetails userDetails) {
+        return ResponseEntity.ok(workOrderService.getAllWorkOrders(userDetails != null ? userDetails.getUser() : null));
     }
 
     @GetMapping("/service/{serviceId}")
@@ -30,8 +33,10 @@ public class WorkOrderController {
     }
 
     @GetMapping("/{id}")
-    public ResponseEntity<WorkOrderDto> getWorkOrderById(@PathVariable Long id) {
-        return ResponseEntity.ok(workOrderService.getWorkOrderById(id));
+    public ResponseEntity<WorkOrderDto> getWorkOrderById(
+            @PathVariable Long id,
+            @AuthenticationPrincipal CustomUserDetails userDetails) {
+        return ResponseEntity.ok(workOrderService.getWorkOrderById(id, userDetails != null ? userDetails.getUser() : null));
     }
 
     @PostMapping
@@ -59,13 +64,18 @@ public class WorkOrderController {
     }
 
     @PatchMapping("/{id}/status")
-    public ResponseEntity<WorkOrderDto> updateStatus(@PathVariable Long id, @RequestParam WorkOrderStatus status) {
-        return ResponseEntity.ok(workOrderService.updateStatus(id, status));
+    public ResponseEntity<WorkOrderDto> updateStatus(
+            @PathVariable Long id,
+            @RequestParam WorkOrderStatus status,
+            @AuthenticationPrincipal CustomUserDetails userDetails) {
+        return ResponseEntity.ok(workOrderService.updateStatus(id, status, userDetails != null ? userDetails.getUser() : null));
     }
 
     @PostMapping("/{id}/complete")
-    public ResponseEntity<WorkOrderDto> completeWorkOrder(@PathVariable Long id, @RequestBody WorkOrderDto closeData) {
-        return ResponseEntity.ok(workOrderService.completeWorkOrder(id, closeData));
+    public ResponseEntity<WorkOrderDto> completeWorkOrder(
+            @PathVariable Long id,
+            @RequestBody WorkOrderDto closeData,
+            @AuthenticationPrincipal CustomUserDetails userDetails) {
+        return ResponseEntity.ok(workOrderService.completeWorkOrder(id, closeData, userDetails != null ? userDetails.getUser() : null));
     }
 }
-
